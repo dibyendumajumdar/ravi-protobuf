@@ -14,9 +14,11 @@ PB_NS_BEGIN
 
 
 //#define LUA_LIB
-#define LUALIB_API PB_API
 #include <lua.h>
 #include <lauxlib.h>
+/* must follow the Lua headers, as luaconf.h defines LUALIB_API */
+#undef  LUALIB_API
+#define LUALIB_API PB_API
 
 
 #include <stdio.h>
