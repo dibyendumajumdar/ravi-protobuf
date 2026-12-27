@@ -11,6 +11,7 @@ local protoc = require "protoc"
 local eq       = lu.assertEquals
 local table_eq = lu.assertItemsEquals
 local fail     = lu.assertErrorMsgContains
+local is_true  = lu.assertIsTrue
 
 local types = 0
 for _ in pb.types() do
@@ -89,12 +90,20 @@ function _G.test_io.test()
    eq(pb.decode("Person", "\240\255\255\255\255\255\255\255\255\1\1"), {})
    eq(pb.decode("Person", "\240\255\255\255\255\255\255\255\255\255"), {})
    eq(pb.decode("Person", "\240\255\255\255\255"), {})
-   eq(pb.decode("Person", "\242\255\255\255\255\1\255"), {})
-   eq(pb.decode("Person", "\x71"), {})
-   eq(pb.decode("Person", "\x33\1\2\3\4\x34"), {})
-   eq(pb.decode("Person", "\x33\1\2\3\4\x44"), {})
-   eq(pb.decode("Person", "\x33\1\2\3\4"), {})
-   eq(pb.decode("Person", "\x75"), {})
+   fail("invalid unknown field 536870910 at offset 7",
+        function() pb.decode("Person", "\242\255\255\255\255\1\255") end)
+   fail("invalid unknown field 14 at offset 2",
+        function() pb.decode("Person", "\x71") end)
+   eq(pb.decode("Person", "\x33\8\1\x34"), {})
+   eq(pb.decode("Person", "\x33\x3b\8\1\x3c\x34"), {})
+   fail("invalid unknown field 6 at offset 2",
+        function() pb.decode("Person", "\x33\1\2\3\4\x34") end)
+   fail("invalid unknown field 6 at offset 2",
+        function() pb.decode("Person", "\x33\1\2\3\4\x44") end)
+   fail("invalid unknown field 6 at offset 2",
+        function() pb.decode("Person", "\x33\1\2\3\4") end)
+   fail("invalid unknown field 14 at offset 2",
+        function() pb.decode("Person", "\x75") end)
    eq(pb.decode("Person", "\x75\1\1\1\1"), {})
 
    fail("type 'Foo' does not exists", function() pb.encode("Foo", {}) end)
@@ -112,7 +121,7 @@ function _G.test_io.test()
    fail("invalid bytes length: 0 (at offset 2)",
         function() pb.decode("Person", "\10\255") end)
 
-   fail("un-finished bytes (len 10 at offset 3)",
+   fail("unfinished bytes (len 10 at offset 3)",
         function() pb.decode("Person", "\10\10") end)
 
    local data = {
@@ -250,6 +259,11 @@ end
 
 function _G.test_type()
    pb.clear "not-exists"
+
+   fail("type '' does not exists", function()
+      pb.decode("", "")
+   end)
+
    check_load [[
    message TestTypes {
       optional double   dv    = 1;
@@ -293,10 +307,23 @@ function _G.test_type()
    check_load [[
       message test_type {
          optional uint32 r = 1;
+         repeated uint64 r64 = 2;
       }
       message test2 {
         optional test_type test_type = 1;
       } ]]
+
+   pb.option "int64_as_string"
+   local data = {
+      r64 = {
+         1231234123,
+         "#45645674567",
+         "#18446744073709551615"
+      }
+   }
+   check_msg(".test_type", data)
+   pb.option "int64_as_number"
+
    check_msg("test_type", {r = 1})
    pb.clear "test_type"
    pb.clear "test2"
@@ -304,6 +331,8 @@ function _G.test_type()
 end
 
 function _G.test_default()
+   withstate(function()
+   protoc.reload()
    check_load [[
       enum TestDefaultColor {
          RED = 0;
@@ -314,6 +343,7 @@ function _G.test_default()
          // some fields here
          optional int32 foo = 1;
 
+         optional uint32 defaulted_uint = 18 [ default = 666 ];
          optional int32 defaulted_int = 10 [ default = 777 ];
          optional bool defaulted_bool = 11 [ default = true ];
          optional string defaulted_str = 12 [ default = "foo" ];
@@ -336,6 +366,7 @@ function _G.test_default()
    end
    pb.option "enum_as_value"
    table_eq(copy_no_meta(pb.defaults "TestDefault"), {
+            defaulted_uint = 666,
             defaulted_int = 777,
             defaulted_bool = true,
             defaulted_str = "foo",
@@ -345,8 +376,9 @@ function _G.test_default()
             bool2 = nil
          })
    pb.option "enum_as_name"
-   pb.defaults("TestDefault", "clear")
+   pb.defaults("TestDefault", nil)
    table_eq(copy_no_meta(pb.defaults "TestDefault"), {
+            defaulted_uint = 666,
             defaulted_int = 777,
             defaulted_bool = true,
             defaulted_str = "foo",
@@ -368,6 +400,15 @@ function _G.test_default()
          BLUE = 2;
       }
       message TestNest{}
+      message TestNest1 {
+         TestNest nest = 1;
+      }
+      message TestNest2 {
+         TestNest1 nest = 1;
+      }
+      message TestNest3 {
+         TestNest2 nest = 1;
+      }
       message TestDefault {
          // some fields here
          int32 foo = 1;
@@ -384,6 +425,11 @@ function _G.test_default()
          repeated int32 array = 18;
       } ]]
 
+   pb.option "decode_default_message"
+   local dt = pb.decode("TestNest3", "")
+   table_eq(dt, {nest={nest={nest={}}}})
+   pb.option "no_decode_default_message"
+
    local _, _, _, _, rep = pb.field("TestDefault", "foo")
    eq(rep, "optional")
    table_eq(copy_no_meta(pb.defaults "TestDefault"), {
@@ -396,7 +442,7 @@ function _G.test_default()
             bool2 = false,
          })
    pb.option "enum_as_value"
-   pb.defaults("TestDefault", "clear")
+   pb.defaults("TestDefault", nil)
    table_eq(copy_no_meta(pb.defaults "TestDefault"), {
             defaulted_int = 0,
             defaulted_bool = false,
@@ -443,12 +489,31 @@ function _G.test_default()
    table_eq(dt.array, {})
 
    pb.option "no_default_values"
+   pb.option "encode_default_values"
+   pb.option "decode_default_array"
+   local dt = pb.decode("TestDefault", "")
+   eq(getmetatable(dt), nil)
+   table_eq(dt,{ array = {} })
+   local chunk2, _ = pb.encode("TestDefault", {defaulted_int = 0,defaulted_bool = true})
+   local dt = pb.decode("TestDefault", chunk2)
+   eq(dt.defaulted_int, 0)
+   eq(dt.defaulted_bool, true)
+   eq(dt.defaulted_str, nil)
+   eq(dt.defaulted_num, nil)
+   eq(dt.color, nil)
+   eq(dt.bool1, nil)
+   eq(dt.bool2, nil)
+   table_eq(dt.array, {})
+
+   pb.option "no_encode_default_values"
+   pb.option "no_decode_default_array"
+   pb.option "no_default_values"
 
    pb.option "enum_as_name"
    pb.clear "TestDefault"
    pb.clear "TestNest"
    pb.option "auto_default_values"
-   assert(pb.type ".google.protobuf.FileDescriptorSet")
+   end)
 end
 
 function _G.test_enum()
@@ -481,12 +546,16 @@ function _G.test_enum()
    pb.option "enum_as_value"
    check_msg("TestEnum", data, { color = 0 })
 
+   pb.option "int64_as_string"
+   check_msg("TestEnum", { color = "#18446744073709551615" })
+   pb.option "int64_as_number"
+
    pb.option "enum_as_name"
    check_msg("TestEnum", data, { color = "Red" })
 
    fail("invalid varint value at offset 2",
         function() pb.decode("TestEnum", "\8\255") end)
-   fail("number/string expected at field 'color', got boolean",
+   fail("number/string expected at enum field 'color', got boolean",
         function() pb.encode("TestEnum", { color = true }) end)
    fail("can not encode unknown enum 'foo' at field 'color'",
         function() pb.encode("TestEnum", { color = "foo" }) end)
@@ -506,6 +575,25 @@ function _G.test_enum()
              { aliased_enumf = { "ZERO", "FIRST", "TWO", 23, "ONE" } },
              { aliased_enumf = { "ZERO", "FIRST", "TWO", 23, "FIRST" } })
    assert(pb.type ".google.protobuf.FileDescriptorSet")
+   check_load [[
+   enum Common {
+    COMMON_NONE = 0;
+    val1 = 20;
+    val2 = 63;
+    val3 = 801;
+    val4 = 255;
+    val5 = -1;  // 这个值会丢失
+    val6 = 25;
+    val7 = 256;
+    val8 = 99;
+    val9 = 50;
+}
+   ]]
+   local neg_count = 0
+   for field_name, number in pb.fields("Common") do
+      if number < 0 then neg_count = neg_count + 1 end
+   end
+   assert(neg_count == 1)
 end
 
 function _G.test_packed()
@@ -521,6 +609,9 @@ function _G.test_packed()
    check_msg(".TestPacked", data)
    fail("table expected at field 'packs', got boolean",
         function() pb.encode("TestPacked", { packs = true }) end)
+
+   local data = {packs = {}}
+   check_msg(".TestPacked", data, {packs = {}})
 
    local hasEmpty
    for _, name in pb.types() do
@@ -546,9 +637,13 @@ function _G.test_packed()
       message MyMessage
       {
           repeated int32 intList = 1;
+          repeated int32 nopacks = 2 [packed=false];
       } ]]
+   check_msg(".MyMessage", {intList={}}, {intList={}, nopacks={}})
    local b = pb.encode("MyMessage", { intList = { 1,2,3 } })
    eq(pb.tohex(b), "0A 03 01 02 03")
+   local b = pb.encode("MyMessage", { nopacks = { 1,2,3 } })
+   eq(pb.tohex(b), "10 01 10 02 10 03")
 
    check_load [[
       syntax="proto3";
@@ -599,6 +694,9 @@ function _G.test_map()
    check_load [[
    syntax = "proto3";
    message TestEmpty {}
+   message TestNum {
+      int32 f = 1;
+   }
    message TestMap {
        map<string, int32> map = 1;
        map<string, int32> packed_map = 2 [packed=true];
@@ -606,6 +704,7 @@ function _G.test_map()
    } ]]
 
    check_msg("TestMap", { map = {}, packed_map = {}, msg_map = {} })
+   check_msg("TestMap", { map = {}, packed_map = {}, msg_map = { [""] = {} } })
 
    check_msg(".TestMap", {
              map = { one = 1, two = 2, three = 3 };
@@ -625,7 +724,29 @@ function _G.test_map()
                msg_map = {},
             })
    end)
-   --eq(pb.decode("TestMap", "\10\4\3\10\1\1"), { map = {} })
+   fail("type mismatch for repeated field 'map' at offset 2,"..
+        " bytes expected for type message, got varint", function()
+      local chunk = pb.encode("TestNum", {f = 123})
+      pb.decode("TestMap", chunk)
+   end)
+   -- unknown fields in a map entry are skipped, not parsed as key/value
+   local entry = "\10\1k" .. "\26\3\16\7\0"
+   eq(pb.decode("TestMap", "\10" .. string.char(#entry) .. entry), {
+      map = { k = 0 },
+      packed_map = {},
+      msg_map = {},
+   })
+   -- unknown fields can appear before the key and value
+   entry = "\24\5" .. "\10\1k" .. "\16\7"
+   eq(pb.decode("TestMap", "\10" .. string.char(#entry) .. entry), {
+      map = { k = 7 },
+      packed_map = {},
+      msg_map = {},
+   })
+   -- an unknown field that cannot be skipped rejects the message
+   fail("invalid unknown field 0 at offset 4", function()
+      pb.decode("TestMap", "\10\4\3\10\1\1")
+   end)
    eq(pb.decode("TestMap", "\10\0"), {
       map = { [""] = 0 },
       packed_map = {},
@@ -634,15 +755,46 @@ function _G.test_map()
    eq(pb.decode("TestMap", "\26\0"), {
       map = {},
       packed_map = {},
-      msg_map = {}
+      msg_map = {[""] = {}}
    })
 
    check_load [[
    syntax = "proto2";
    message TestMap2 {
        map<string, int32> map = 1;
+       repeated uint32 arr = 2;
    } ]]
    check_msg("TestMap2", { map = { one = 1, two = 2, three = 3 } })
+   local map_meta = assert(pb.defaults "*map")
+   local arr_meta = assert(pb.defaults "*arr")
+   pb.option "decode_default_array"
+   local data = pb.decode("TestMap2", "")
+   eq(getmetatable(data.map), map_meta)
+   eq(getmetatable(data.arr), arr_meta)
+   pb.defaults("*map", nil)
+   pb.defaults("*arr", nil)
+   data = pb.decode("TestMap2", "")
+   eq(getmetatable(data.map), nil)
+   eq(getmetatable(data.arr), nil)
+   pb.option "no_decode_default_array"
+   eq(pb.defaults("*map", map_meta), nil)
+   eq(pb.defaults("*arr", arr_meta), nil)
+   data = pb.decode("TestMap2", "\10\0\18\0")
+   eq(getmetatable(data.map), map_meta)
+   eq(getmetatable(data.arr), arr_meta)
+   local own_arr_meta, own_map_meta = {}, {}
+   local t = {
+      arr=setmetatable({},own_arr_meta),
+      map=setmetatable({},own_map_meta)
+   }
+   data = pb.decode("TestMap2", "\10\0\18\0", t)
+   eq(getmetatable(data.map), own_map_meta)
+   eq(getmetatable(data.arr), own_arr_meta)
+   pb.defaults("*map", nil)
+   pb.defaults("*arr", nil)
+   data = pb.decode("TestMap2", "\10\0")
+   eq(getmetatable(data.map), nil)
+   eq(getmetatable(data.arr), nil)
 end
 
 function _G.test_oneof()
@@ -663,10 +815,10 @@ function _G.test_oneof()
        }
    } ]]
    check_msg("TestOneof", {})
-   check_msg("TestOneof", { m1 = {} })
-   check_msg("TestOneof", { m2 = {} })
-   check_msg("TestOneof", { m3 = { value = 0 } })
-   check_msg("TestOneof", { m3 = { value = 10 } })
+   check_msg("TestOneof", { m1 = {}, body_oneof = "m1" })
+   check_msg("TestOneof", { m2 = {}, body_oneof = "m2" })
+   check_msg("TestOneof", { m3 = { value = 0 }, body_oneof = "m3" })
+   check_msg("TestOneof", { m3 = { value = 10 }, body_oneof = "m3" })
    pb.clear "TestOneof"
 
    check_load [[
@@ -681,12 +833,17 @@ function _G.test_oneof()
       TestOneof msg = 1;
    }
    ]]
-   check_msg("TestOneof", { foo = 0 })
-   check_msg("TestOneof", { bar = "" })
-   check_msg("TestOneof", { foo = 0, bar = "" })
-   check_msg("Outter", { msg = { foo = 0 }})
-   check_msg("Outter", { msg = { bar = "" }})
-   check_msg("Outter", { msg = { foo = 0, bar = "" }})
+
+   check_msg("TestOneof", { foo = 0, body = "foo" })
+   check_msg("TestOneof", { bar = "", body = "bar" })
+   local chunk = pb.encode("TestOneof", { foo = 0, bar = "" })
+   local data = pb.decode("TestOneof", chunk)
+   is_true(data.body == "foo" or data.body == "bar")
+   check_msg("Outter", { msg = { foo = 0, body = "foo" }})
+   check_msg("Outter", { msg = { bar = "", body = "bar" }})
+   local chunk = pb.encode("Outter", {msg = { foo = 0, bar = "" }})
+   local data = pb.decode("Outter", chunk)
+   is_true(data.msg.body == "foo" or data.msg.body == "bar")
    pb.clear "TestOneof"
    pb.clear "Outter"
 
@@ -699,12 +856,12 @@ function _G.test_oneof()
        }
    } ]]
 
-   check_msg("TestOneof", { name = "foo" })
-   check_msg("TestOneof", { value = 0 })
-   check_msg("TestOneof", { name = "foo", value = 0 })
+   check_msg("TestOneof", { name = "foo", test_oneof = "name" })
+   check_msg("TestOneof", { value = 0, test_oneof = "value" })
+   local chunk = pb.encode("TestOneof", { name = "foo", value = 0 })
+   local data = pb.decode("TestOneof", chunk)
+   is_true(data.test_oneof == "name" or data.test_oneof == "value")
 
-   local data = { name = "foo", value = 5 }
-   check_msg("TestOneof", data)
    eq(pb.field("TestOneof", "name"), "name")
    pb.clear("TestOneof", "name")
    eq(pb.field("TestOneof", "name"), nil)
@@ -719,6 +876,10 @@ function _G.test_conv()
    eq(conv.encode_uint32(-1), 0xFFFFFFFF)
    eq(conv.decode_uint32(0xFFFFFFFF), 0xFFFFFFFF)
    eq(conv.decode_uint32(conv.encode_uint32(-1)), 0xFFFFFFFF)
+
+   pb.option "int64_as_string"
+   eq(conv.encode_int32(-1), "#18446744073709551615")
+   pb.option "int64_as_number"
 
    eq(conv.encode_int32(0x12300000123), 0x123)
    eq(conv.encode_int32(0xFFFFFFFF), -1)
@@ -776,14 +937,15 @@ end
 
 function _G.test_buffer()
    eq(buffer.pack("vvv", 1,2,3), "\1\2\3")
-   eq(buffer.tohex(pb.pack("d", 4294967295)), "FF FF FF FF")
+   eq(buffer.tohex(buffer.pack("d", 4294967295)), "FF FF FF FF")
    if _VERSION == "Lua 5.3" then
-      eq(buffer.tohex(pb.pack("q", 9223372036854775807)), "FF FF FF FF FF FF FF 7F")
+      eq(buffer.tohex(buffer.pack("q", 9223372036854775807)), "FF FF FF FF FF FF FF 7F")
    else
-      eq(buffer.tohex(pb.pack("q", "#9223372036854775807")), "FF FF FF FF FF FF FF 7F")
+      eq(buffer.tohex(buffer.pack("q", "#9223372036854775807")), "FF FF FF FF FF FF FF 7F")
    end
-   eq(pb.pack("s", "foo"), "\3foo")
-   eq(pb.pack("cc", "foo", "bar"), "foobar")
+   eq(buffer.pack("s", "foo"), "\3foo")
+   eq(buffer.pack("cc", "", ""), "")
+   eq(buffer.pack("cc", "foo", "bar"), "foobar")
    eq(buffer():pack("vvv", 1,2,3):result(), "\1\2\3")
 
    eq(buffer("foo", "bar"):result(), "foobar")
@@ -827,11 +989,14 @@ function _G.test_buffer()
    b = buffer.new()
    eq(b:pack("(vvv)", 1,2,3):tohex(-4), "03 01 02 03")
    eq(b:pack("((vvv))", 1,2,3):tohex(-5), "04 03 01 02 03")
-   fail("unmatch '(' in format", function() pb.pack "(" end)
-   fail("unexpected ')' in format", function() pb.pack ")" end)
-   fail("integer format error: 'foo'", function() pb.pack("i", "foo") end)
-   fail("number expected for type 'int32', got boolean", function() pb.pack("i", true) end)
-   fail("invalid formater: '!'", function() pb.pack '!' end)
+   fail("unmatch '(' in format", function() buffer.pack "(" end)
+   fail("unexpected ')' in format", function() buffer.pack ")" end)
+   -- the format is validated before its arguments are consumed
+   fail("unmatch '(' in format", function() buffer.pack("f(", "foo") end)
+   fail("unexpected ')' in format", function() buffer.pack("f)", "foo") end)
+   fail("number/'#number' expected for type 'int32', got string", function() buffer.pack("i", "foo") end)
+   fail("number/'#number' expected for type 'int32', got boolean", function() buffer.pack("i", true) end)
+   fail("invalid formater: '!'", function() buffer.pack '!' end)
 
    b = buffer.new()
    eq(b:pack("c", ("a"):rep(1025)):result(), ("a"):rep(1025))
@@ -840,15 +1005,15 @@ function _G.test_buffer()
    b:reset("foo", "bar")
    eq(#b, 6)
 
-   fail("integer format error: 'foo'", function() pb.pack("v", "foo") end)
-   if _VERSION == "Lua 5.3" or _VERSION == "Lua 5.4" or _VERSION == "Ravi 5.3" then
-      fail("integer format error", function() pb.pack("v", 1e308) end)
+   fail("integer format error: 'foo'", function() buffer.pack("v", "foo") end)
+   if _VERSION == "Lua 5.3" or _VERSION == "Lua 5.4" or _VERSION == "Lua 5.5" or _VERSION == "Ravi 5.3" then
+      fail("integer format error", function() buffer.pack("v", 1e308) end)
    else
-      fail("number has no integer representation", function() pb.pack("v", 1e308) end)
+      fail("number has no integer representation", function() buffer.pack("v", 1e308) end)
    end
 
    b = buffer.new()
-   fail("encode bytes fail", function() b:pack("#", 10) end)
+   fail("encode bytes failed", function() b:pack("#", 10) end)
    check_load [[
    message Test { optional int32 value = 1 }
    ]]
@@ -862,6 +1027,9 @@ function _G.test_buffer()
    b = buffer.new()
    eq(b:pack("i", -1):tohex(), "FF FF FF FF FF FF FF FF FF 01")
    assert(pb.type ".google.protobuf.FileDescriptorSet")
+
+   b = buffer.new()
+   eq(b:result(), "")
 end
 
 function _G.test_slice()
@@ -879,6 +1047,11 @@ function _G.test_slice()
    eq(s:unpack "v", nil)
    eq(s:leave(), s)
    eq(s:unpack("+s", -4), "\1\2\3")
+   -- '+' clamps to the slice start when the target is before it
+   eq(slice.unpack("abc", "+v", -100), 97)
+   local sc = slice.new "abcdef"
+   eq(sc:unpack "v", 97)
+   eq(sc:unpack("+v", -100), 97)
 
    s = slice "\3\1\2\3"
    for i = 2, 20 do
@@ -893,35 +1066,35 @@ function _G.test_slice()
    eq(#s:reset(), 0)
    eq(#s:reset"foo", 3)
 
-   eq({pb.unpack("\255\1", "v@")}, { 255, 3 })
-   eq({pb.unpack("\1", "v*v", 1)}, { 1, 1 })
-   fail("invalid formater: '!'", function() pb.unpack("\1", '!') end)
+   eq({slice.unpack("\255\1", "v@")}, { 255, 3 })
+   eq({slice.unpack("\1", "v*v", 1)}, { 1, 1 })
+   fail("invalid formater: '!'", function() slice.unpack("\1", '!') end)
 
    table_eq({slice.unpack("\1\2\3", "vvv")}, {1,2,3})
-   eq(pb.unpack("\255\255\255\255", "d"), 4294967295)
+   eq(slice.unpack("\255\255\255\255", "d"), 4294967295)
    if _VERSION == "Lua 5.3" then
-      eq(pb.unpack("\255\255\255\255\255\255\255\127", "q"), 9223372036854775807)
+      eq(slice.unpack("\255\255\255\255\255\255\255\127", "q"), 9223372036854775807)
    else
       pb.option 'int64_as_string'
-      eq(pb.unpack("\255\255\255\255\255\255\255\127", "q"), '#9223372036854775807')
+      eq(slice.unpack("\255\255\255\255\255\255\255\127", "q"), '#9223372036854775807')
       pb.option 'int64_as_number'
    end
-   eq(pb.unpack("\3foo", "s"), "foo")
-   eq({pb.unpack("foobar", "cc", 3, 3)}, {"foo", "bar"})
+   eq(slice.unpack("\3foo", "s"), "foo")
+   eq({slice.unpack("foobar", "cc", 3, 3)}, {"foo", "bar"})
 
-   eq(pb.unpack("\255\255\255\127\255", "v"), 0xFFFFFFF)
+   eq(slice.unpack("\255\255\255\127\255", "v"), 0xFFFFFFF)
    fail("invalid varint value at offset 1", function()
-      pb.unpack(("\255"):rep(10), "v") end)
-   fail("invalid varint value at offset 1", function() pb.unpack("\255\255\255", "v") end)
-   fail("invalid varint value at offset 1", function() pb.unpack("\255\255\255", "v") end)
-   fail("invalid bytes value at offset 1", function() pb.unpack("\3\1\2", "s") end)
-   fail("invalid fixed32 value at offset 1", function() pb.unpack("\1\2\3", "d") end)
-   fail("invalid fixed64 value at offset 1", function() pb.unpack("\1\2\3", "q") end)
-   fail("invalid sub string at offset 1", function() pb.unpack("\3\1\2", "c", 5) end)
-   fail("invalid varint value at offset 1", function() pb.unpack("\255\255\255", "i") end)
-   fail("invalid fixed32 value at offset 1", function() pb.unpack("\255\255\255", "x") end)
-   fail("invalid fixed64 value at offset 1", function() pb.unpack("\255\255\255", "X") end)
-   fail("string/buffer/slice expected, got boolean", function() pb.unpack(true, "v") end)
+      slice.unpack(("\255"):rep(10), "v") end)
+   fail("invalid varint value at offset 1", function() slice.unpack("\255\255\255", "v") end)
+   fail("invalid varint value at offset 1", function() slice.unpack("\255\255\255", "v") end)
+   fail("invalid bytes value at offset 1", function() slice.unpack("\3\1\2", "s") end)
+   fail("invalid fixed32 value at offset 1", function() slice.unpack("\1\2\3", "d") end)
+   fail("invalid fixed64 value at offset 1", function() slice.unpack("\1\2\3", "q") end)
+   fail("invalid sub string at offset 1", function() slice.unpack("\3\1\2", "c", 5) end)
+   fail("invalid varint value at offset 1", function() slice.unpack("\255\255\255", "i") end)
+   fail("invalid fixed32 value at offset 1", function() slice.unpack("\255\255\255", "x") end)
+   fail("invalid fixed64 value at offset 1", function() slice.unpack("\255\255\255", "X") end)
+   fail("string/buffer/slice expected, got boolean", function() slice.unpack(true, "v") end)
    fail("bytes wireformat expected at offset 1", function() slice"\1":enter() end)
 
    fail("level (3) exceed max level 2", function()
@@ -929,6 +1102,9 @@ function _G.test_slice()
       s1:enter()
       s1:leave(3)
    end)
+
+   s:reset()
+   eq(s:result(), "")
 
    s:reset "\1\2\3"
    eq({s:leave()}, {s, 1})
@@ -1221,10 +1397,84 @@ function _G.test_hook()
    end)
 end
 
+function _G.test_encode_hook()
+   withstate(function()
+   protoc.reload()
+   check_load [[
+      enum Type {
+         HOME = 1;
+         WORK = 2;
+      }
+      message Phone {
+         optional string name        = 1;
+         optional int64  phonenumber = 2;
+         optional Type   type        = 3;
+      }
+      message Person {
+         optional string name     = 1;
+         optional int32  age      = 2;
+         optional string address  = 3;
+         repeated Phone  contacts = 4;
+      } ]]
+   pb.option "enable_hooks"
+   pb.option "enable_enchooks"
+   assert(pb.encode_hook "Phone" == nil)
+   fail("function expected, got boolean",
+        function() pb.encode_hook("Phone", true) end)
+   fail("type not found",
+      function() pb.encode_hook "-invalid-type-" end)
+   local function make_encode_hook(name, func)
+      local fetch = pb.encode_hook(name)
+      local function helper(t)
+         return func(name, t)
+      end
+      local oldh = pb.encode_hook(name, helper)
+      assert(fetch == oldh)
+      assert(pb.encode_hook(name) == helper)
+   end
+   local s = {}
+   make_encode_hook("Person", function(name, t)
+      s[#s+1] = ("(%s|%s)"):format(name, t.name)
+      return t
+   end)
+   make_encode_hook("Phone", function(name, ph)
+      ph_name, ty, num = ph:match("(%w+)|(%w+)|(%d+)")
+      t = {
+         name = ph_name,
+         type = ty,
+         phonenumber = tonumber(num),
+      }
+      s[#s+1] = ("(%s|%s|%s)"):format(name, t.name, t.phonenumber)
+      return t
+   end)
+   make_encode_hook("Type", function(name, v)
+      local t = v:lower() == v and "HOME" or "WORK"
+      s[#s+1] = ("(%s|(%s)%s)"):format(name, v, t)
+      return t
+   end)
+   local data = {
+      name = "ilse",
+      age  = 18,
+      contacts = {
+         "alice|zzz|12312341234",
+         "bob|Grr|45645674567",
+      }
+   }
+   local res = pb.decode("Person", pb.encode("Person", data))
+   s = table.concat(s)
+   assert(s == "(Person|ilse)(Phone|alice|12312341234)"..
+          "(Type|(zzz)HOME)(Phone|bob|45645674567)"..
+         "(Type|(Grr)WORK)")
+   end)
+end
+
 function _G.test_unsafe()
    local unsafe = require "pb.unsafe"
    assert(type(unsafe.decode) == "function")
    assert(type(unsafe.use) == "function")
+   fail("userdata expected, got boolean",
+      function() unsafe.load(true, 1)
+   end)
    fail("userdata expected, got boolean",
       function() unsafe.decode("", true, 1)
    end)
@@ -1245,9 +1495,424 @@ function _G.test_unsafe()
    eq(len, 0)
    table_eq(unsafe.decode("TestType", s, len), {})
    table_eq(pb.decode("TestType", unsafe.slice(s, len)), {})
+   table_eq({unsafe.load(s, len)}, {true , 1})
    pb.clear "TestType"
    eq((unsafe.use "global"), true)
    eq((unsafe.use "local"), true)
+end
+
+function _G.test_order()
+   withstate(function()
+   protoc.reload()
+   check_load [[
+      enum Type {
+         HOME = 1;
+         WORK = 2;
+      }
+      message Phone {
+         optional string name        = 1;
+         optional int64  phonenumber = 2;
+         optional Type   type        = 3;
+      }
+      message Person {
+         optional string name     = 1;
+         optional int32  age      = 2;
+         optional string address  = 3;
+         repeated Phone  contacts = 4;
+      } ]]
+   pb.option "encode_order"
+   local data = {
+      name = "ilse",
+      age  = 18,
+      contacts = {
+         { name = "alice", phonenumber = 12312341234 },
+         { name = "bob",   phonenumber = 45645674567 }
+      }
+   }
+   local b1 = pb.encode("Person", data)
+   local b2 = pb.encode("Person", data)
+   eq(b1, b2)
+   end)
+end
+
+function _G.test_pack_unpack()
+   withstate(function()
+   protoc.reload()
+   check_load [[
+      syntax = "proto3";
+      enum Type {
+         HOME = 1;
+         WORK = 2;
+      }
+      message Phone {
+         string name        = 1;
+         int64  phonenumber = 2;
+         Type   type        = 3;
+      }
+      message Friend {
+         string name = 1;
+         repeated Friend friends = 2;
+      }
+      message Person {
+         // will be sorted by field number
+
+         repeated Friend friends = 200;
+         map<string, Phone> map = 100;
+
+         string name     = 1;
+         int32  age      = 2;
+         string address  = 3;
+         repeated Phone  contacts = 4;
+      } ]]
+
+   local function __copy(src)
+      if "table" ~= type(src) then return src end
+
+      local dst = {}
+      for k, v in pairs(src) do
+         dst[k] = __copy(v)
+      end
+
+      return dst
+   end
+
+   local name = "ilse"
+   local age  = 18
+   local address = "earth"
+   local contacts = {
+      { name = "alice", phonenumber = 12312341234 },
+      { name = "bob",   phonenumber = 45645674567 }
+   }
+   local map = {
+      ["m111111111"] = contacts[1],
+      ["m222222222"] = contacts[2]
+   }
+   local friends = {
+      { name = "f10", friends = {
+         { name = "f11"}, { name = "f12" }
+      }},
+      { name = "f20", friends = {
+         { name = "f21"}, { name = "f22" }
+      }}
+   }
+
+   local person = {
+      name = name,
+      age = age,
+      address = address,
+      contacts = __copy(contacts),
+      map = __copy(map),
+      friends = __copy(friends)
+   }
+   -- fill default value for eq
+   for _, m in pairs(person.map) do
+      m.type = 0
+   end
+   for _, m in pairs(person.contacts) do
+      m.type = 0
+   end
+   for _, f in pairs(person.friends) do
+      for _, f2 in pairs(f.friends) do
+         f2.friends = {}
+      end
+   end
+   local default_contacts = {name = "", phonenumber=0, type=0}
+   local default_map = {key = ""}
+   local default_friend = {friends = {}, name = ""}
+
+   local b1 = pb.pack("Person", name, age, address, contacts, map, friends)
+
+   local p = pb.decode("Person", b1)
+   eq(person, p)
+
+   local n1, a1, e1, c1, m1, f1 = pb.unpack("Person", b1)
+   eq(n1, person.name)
+   eq(a1, person.age)
+   eq(e1, person.address)
+   eq(c1, person.contacts)
+   eq(m1, person.map)
+   eq(f1, person.friends)
+
+   local b2 = pb.pack("Person")
+   local n2, a2, e2, c2, m2, f2 = pb.unpack("Person", b2)
+   eq(n2, "")
+   eq(a2, 0)
+   eq(e2, "")
+   eq(c2, default_contacts)
+   eq(m2, default_map)
+   eq(f2, default_friend)
+
+   local b3 = pb.pack("Person", nil, age, nil, contacts, nil)
+   local n3, a3, e3, c3, m3, f3 = pb.unpack("Person", b3)
+   eq(n3, "")
+   eq(a3, person.age)
+   eq(e3, "")
+   eq(c3, person.contacts)
+   eq(m3, default_map)
+   eq(f3, default_friend)
+
+   fail("number/'#number' expected for field 'age', got string",
+            function() pb.pack("Person", nil, "abc") end)
+   fail("bad argument #2 to 'pack' (string expected for field 'name', got number)",
+            function() pb.pack("Person", 100, "abc") end)
+   fail("type mismatch for field 'name' at offset 2, bytes expected for type string, got 32bit",
+            function() pb.unpack("Person", "\13\1") end)
+
+   local ub = buffer.new()
+   pb.pack("Person", ub, nil, age, nil, contacts, nil)
+
+   local us = slice.new(ub:result())
+   local n5, a5, e5, c5, m5, f5 = pb.unpack("Person", us)
+   eq(n5, "")
+   eq(a5, person.age)
+   eq(e5, "")
+   eq(c5, person.contacts)
+   eq(m5, default_map)
+   eq(f5, default_friend)
+
+   pb.option "no_default_values"
+   local n4, a4, e4, c4, m4, f4 = pb.unpack("Person", b2)
+   eq(n4, nil)
+   eq(a4, nil)
+   eq(e4, nil)
+   eq(c4, nil)
+   eq(m4, nil)
+   eq(f4, nil)
+
+   pb.option "enable_hooks"
+   pb.option "enable_enchooks"
+
+   local hook_contacts = {
+      { name = "alice", phonenumber = 123456789 },
+   }
+   local hook_count = 0
+   pb.encode_hook("Person", function(v)
+      hook_count = hook_count + 1
+      eq(true, false) -- won't be called
+   end)
+   pb.encode_hook("Phone", function(v)
+      hook_count = hook_count + 1
+      eq(v, hook_contacts[1])
+   end)
+   pb.hook("Person", function(v)
+      hook_count = hook_count + 1
+      eq(true, false) -- won't be called
+   end)
+   pb.hook("Phone", function(v)
+      hook_count = hook_count + 1
+      eq(v, hook_contacts[1])
+   end)
+   local b5 = pb.pack("Person", nil, age, nil, hook_contacts)
+   local n5, a5 = pb.unpack("Person", b5)
+
+   eq(hook_count, 2)
+   pb.option "disable_hooks"
+   pb.option "disable_enchooks"
+
+   pb.option "auto_default_values"
+   pb.clear()
+   protoc.reload()
+   check_load [[
+      syntax = "proto3";
+      enum Type {
+         HOME = 1;
+         WORK = 2;
+      }
+      message Phone {
+         string name        = 1;
+         int64  phonenumber = 2;
+         Type   type        = 3;
+      }
+      message Friend {
+         string name = 1;
+         repeated Friend friends = 2;
+      }
+      message Person {
+         // will be sorted by field number
+
+         map<string, Phone> map = 100;
+
+         string name     = 1;
+         int32  age      = 2;
+         repeated Phone  contacts = 4;
+      } ]]
+
+      local n1, a1, c1, m1, f1 = pb.unpack("Person", b1)
+      eq(n1, person.name)
+      eq(a1, person.age)
+      -- eq(e1, person.address) -- no address field anymore
+      eq(c1, person.contacts)
+      eq(m1, person.map)
+      -- eq(f1, person.friends) -- no friend field anymore
+   end)
+end
+
+function _G.test_extend_pack()
+   local P = protoc.new()
+
+   assert(P:load([[
+      syntax = "proto3";
+      message ExtendPackTest {
+         int32 id = 200;
+         extensions 100 to 199;
+      }
+   ]], "extend_pack_test.proto"))
+
+   local i = 123456789
+   local s = "abcdefghijklmn"
+   local b = pb.pack("ExtendPackTest", i)
+
+   assert(P:load([[
+      syntax = "proto3";
+      import "extend_pack_test.proto"
+
+      extend ExtendPackTest {
+         string ext_name = 100;
+      }
+   ]]))
+   local s1, i1 = pb.unpack("ExtendPackTest", b)
+   eq(s1, "")
+   eq(i1, i)
+
+   local b2 = pb.pack("ExtendPackTest", s, i)
+   pb.clear("ExtendPackTest", "ext_name")
+   local v1, v2 = pb.unpack("ExtendPackTest", b2)
+   eq(v1, i)
+   eq(v2, nil)
+end
+
+function _G.test_limit()
+   local data = ("\11"):rep(2000)..("\12"):rep(2000)
+   check_load [[
+   message Test {
+   }
+   message Test2 {
+      optional Test2 t1 = 1;
+      optional Test2 t2 = 2;
+   }
+   ]]
+   local t = pb.decode("Test", data)
+   eq(t, {})
+   local b = buffer.new()
+   for i = 1, 1000 do
+      local r = b:result()
+      b:reset():pack("vs", 10, r)
+   end
+   b = b:result()
+   fail("message too complex", function()
+      pb.decode("Test2", b)
+   end)
+
+   local b = buffer.new()
+   for i = 1, 999 do
+      local r = b:result()
+      b:reset():pack("vs", 10, r)
+   end
+   local b1 = b:result(); b:reset()
+   for i = 1, 999 do
+      local r = b:result()
+      b:reset():pack("vs", 18, r)
+   end
+   pb.decode("Test2", b1..b:result())
+end
+
+function _G.test_decode_unknown()
+   check_load [[
+   message BadUnknown {
+      optional int32 a = 1;
+   }
+   ]]
+   -- a tag whose value cannot be skipped rejects the message
+   fail("invalid unknown field 15 at offset 2",
+        function() pb.decode("BadUnknown", "\123\8\42") end)
+   fail("invalid unknown field 15 at offset 2",
+        function() pb.unpack("BadUnknown", "\123\8\42") end)
+   fail("invalid unknown field 15 at offset 2",
+        function() pb.decode("BadUnknown", string.rep("\123", 80000)) end)
+   fail("invalid unknown field 15 at offset 2",
+        function() pb.unpack("BadUnknown", string.rep("\123", 80000)) end)
+   -- the error points at the malformed tag, after the valid field
+   fail("invalid unknown field 15 at offset 4",
+        function() pb.decode("BadUnknown", "\8\5\123") end)
+   -- every valid wire type of an unknown field is still skipped
+   eq(pb.decode("BadUnknown", "\120\150\1"), {})
+   eq(pb.decode("BadUnknown", "\121\1\2\3\4\5\6\7\8"), {})
+   eq(pb.decode("BadUnknown", "\122\3abc"), {})
+   eq(pb.decode("BadUnknown", "\123\8\1\124"), {})
+   eq(pb.decode("BadUnknown", "\123\59\8\1\60\124"), {})
+   eq(pb.decode("BadUnknown", "\125\1\2\3\4"), {})
+   -- decoding continues after the skipped field
+   eq(pb.decode("BadUnknown", "\120\150\1\8\5"), { a = 5 })
+end
+
+function _G.test_encode_limit()
+   check_load [[
+   syntax = "proto3";
+   message EncodeNode {
+      EncodeNode child = 1;
+      repeated EncodeNode kids = 2;
+      map<string, EncodeNode> map = 3;
+   }
+   ]]
+   local value = {}
+   value.child = value
+   fail("message too complex", function() pb.encode("EncodeNode", value) end)
+   value = {}; value.kids = { value }
+   fail("message too complex", function() pb.encode("EncodeNode", value) end)
+   value = {}; value.map = { one = value }
+   fail("message too complex", function() pb.encode("EncodeNode", value) end)
+
+   local function chain(depth)
+      local root = {}
+      local cur = root
+      for _ = 2, depth do cur.child = {}; cur = cur.child end
+      return root
+   end
+   assert(pb.encode("EncodeNode", chain(1000)))
+   fail("message too complex", function()
+      pb.encode("EncodeNode", chain(1001))
+   end)
+   assert(pb.decode("EncodeNode", pb.encode("EncodeNode", chain(1000))))
+end
+
+function _G.test_load_limit()
+   local function varint(v)
+      local t = {}
+      repeat
+         local b = v % 128
+         v = math.floor(v / 128)
+         t[#t + 1] = string.char(b + (v > 0 and 128 or 0))
+      until v == 0
+      return table.concat(t)
+   end
+   -- DescriptorProto: name = 1, nested_type = 3
+   local function message(name, nested)
+      local body = "\10" .. varint(#name) .. name
+      if nested then body = body .. "\26" .. varint(#nested) .. nested end
+      return body
+   end
+   -- FileDescriptorSet: file = 1, FileDescriptorProto: message_type = 4
+   local function load_set(messages)
+      local file = "\34" .. varint(#messages) .. messages
+      return pb.load("\10" .. varint(#file) .. file)
+   end
+   local function nested(depth)
+      local m = message("Level0")
+      for i = 1, depth - 1 do m = message("Level" .. i, m) end
+      return m
+   end
+   local function siblings(count)
+      local t = {}
+      for i = 1, count do t[i] = message("Sibling" .. i) end
+      return table.concat(t)
+   end
+   withstate(function()
+      -- PB_MAX_LEVELS (pb.h) is 100: that depth loads, one more does not
+      is_true(load_set(nested(100)))
+      eq(load_set(nested(101)), false)
+      -- the limit bounds depth, not the number of messages
+      is_true(load_set(siblings(120)))
+   end)
 end
 
 if _VERSION == "Lua 5.1" and not _G.jit then
@@ -1256,5 +1921,5 @@ else
    os.exit(lu.LuaUnit.run(), true)
 end
 
--- unixcc: run='rm -f *.gcda; lua test.lua; gcov pb.c'
+-- unixcc: run='rm -f *.gcda; lua test.lua; gcov pb.so-pb.c'
 -- win32cc: run='del *.gcda & lua test.lua & gcov pb.c'
